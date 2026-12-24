@@ -78,6 +78,11 @@ main{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden
 .bag .nm{font-size:26px;font-weight:600;line-height:1.2}
 .bag .em{font-size:24px;min-height:36px}
 .bag .tag{left:auto;right:12px;top:10px;transform:none}
+.bagh{margin:18px 0 0}.bagh:first-child{margin-top:0}
+.bag.paid{display:flex;flex-direction:column;border-top-color:var(--jade)}.bag.paid .tag{background:var(--jade)}
+.bag ul{list-style:none;padding:8px 0;margin:0;flex:1}.bag li small{display:block;color:var(--pink);font-size:13px;font-weight:600;padding-left:26px}
+.bagbtn{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:12px}
+.bag.done{background:#F4F8F6;border-top-color:var(--line)}.bag.done .nm,.bag.done ul{color:var(--mute)}.bag.done .tag{background:#fff;color:var(--jade);border:1.5px solid var(--line)}
 .empty{text-align:center;padding:56px 20px;color:var(--mute)}
 .empty b{display:block;font-size:64px;line-height:1.3;font-weight:400}
 
@@ -244,11 +249,12 @@ const CATBG = ['#FFF0C9', '#FFDDE4', '#D5ECE4', '#DCE8FA', '#F1E1F5', '#E9EFC9']
 const KEY = 'resto-pos-v1';
 const S = {
   cfg: { shop: '我的餐厅', cur: 'RM', cutoff: 0, url: '', pw: '', sheet: '', qr: '', pmode: 'preview', width: 384, speed: 'mid', cut: false },
-  menu: MENU0, tables: TABLES0, orders: {}, tx: [], menuOps: [], trans: {}, seq: { day: '', n: 0, t: 0 },
+  menu: MENU0, tables: TABLES0, orders: {}, tx: [], menuOps: [], trans: {}, seq: { day: '', n: 0, t: 0 }, sync: { ver: 0, base: {} },
 };
 let storageOK = true;
 try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw); d.cfg = { ...S.cfg, ...d.cfg }; Object.assign(S, d); } } catch (e) { storageOK = false; }
 function save() {
+  schedulePush();
   try { localStorage.setItem(KEY, JSON.stringify(S)); storageOK = true; }
   catch (e) { if (storageOK) toast('这个浏览器存不下资料了。请减少菜单照片，或到设置下载备份', true); storageOK = false; }
 }
@@ -283,7 +289,11 @@ const rebag = l => l.sent && l.qty && !!l.bag !== !!l.sentBag ? Math.min(l.sent,
 const pending = o => o.lines.filter(l => l.qty !== l.sent || rebag(l));
 const emojis = (o, n) => [...new Set(o.lines.filter(l => l.qty).map(l => l.emoji))].slice(0, n).join('');
 const cur = () => S.orders[ui.key];
-function rollSeq() { const d = dayOf(Date.now()); if (S.seq.day !== d) S.seq = { day: d, n: 0, t: 0 }; }
+function rollSeq() { const d = dayOf(Date.now()); if (S.seq.day !== d) S.seq = { day: d, n: 0, t: 0 };
+  // 别的设备用过的号码也算进去，避免重复
+  for (const t of S.tx) if (t.day === d) { S.seq.n = Math.max(S.seq.n, +String(t.no).split('-')[1] || 0); if (t.type === 'take') S.seq.t = Math.max(S.seq.t, +t.label.slice(1) || 0); }
+  for (const o of Object.values(S.orders)) if (o.type === 'take' && dayOf(o.at) === d) S.seq.t = Math.max(S.seq.t, +o.label.slice(1) || 0);
+}
 function openTable(t) {
   if (!S.orders[t.id]) S.orders[t.id] = { key: t.id, type: 'dine', label: t.name, name: '', phone: '', at: Date.now(), lines: [] };
   goOrder(t.id);
@@ -352,6 +362,7 @@ async function editNote(lid) {
   if (Array.isArray(v)) { l.notes = v; save(); render(); }
 }
 async function newTake() {
+  sync();
   const v = await dlg(`<form method="dialog"><h2>🥡 新的打包单</h2><div class="grid2"><label class="f">客人名字（可不填）<input id="n" maxlength="30"></label><label class="f">电话（可不填）<input id="p" inputmode="tel" maxlength="20"></label></div>
     <div class="row2" style="margin-top:16px"><button class="btn" type="button" data-v="">取消</button><button class="btn go">开始点餐</button></div></form>`, (d, close) => {
     $('form', d).onsubmit = e => { e.preventDefault(); close({ n: $('#n', d).value.trim(), p: $('#p', d).value.trim() }); };
@@ -387,11 +398,12 @@ async function cancelOrder(o) {
 /* ================= 付款 ================= */
 async function checkout(o) {
   if (!count(o)) return;
+  sync();
   if (pending(o).length) {
     const v = await ask('还有菜没有发给厨房', '要先打印厨房单吗？', [['', '返回'], ['skip', '不打印，直接结账'], ['p', '打印后结账', 'go']]);
     if (!v) return; if (v === 'p' && !await sendKitchen(o)) return;
   }
-  const sum = total(o);
+  const sum = total(o), seen = billOf(o);
   const how = await dlg(`<h2>${esc(o.label)} 结账</h2><div class="payamt num">${money(sum)}</div><div class="row2" style="margin-top:16px">
     <button class="btn big" data-v="cash" style="padding:22px 0"><span style="font-size:40px;display:block">💵</span>现金</button>
     <button class="btn big" data-v="qr" style="padding:22px 0"><span style="font-size:40px;display:block">📱</span>QR 付款</button></div>
@@ -418,6 +430,7 @@ async function checkout(o) {
       <div class="row2"><button class="btn big" data-v="">返回</button><button class="btn pay big" data-v="ok">确认已收款</button></div>`);
     if (v !== 'ok') return;
   }
+  if (!await claimBill(o, seen)) return;
   const now = Date.now(); rollSeq(); S.seq.n++;
   const tx = { id: uid('x'), no: S.seq.day.slice(5).replace('-', '') + '-' + pad(S.seq.n, 3), day: S.seq.day, time: hhmm(now), at: now, type: o.type, label: o.label, name: o.name, phone: o.phone,
     lines: o.lines.filter(l => l.qty).map(({ itemId, cat, zh, th, emoji, price, qty, notes, bag }) => ({ itemId, cat, zh, th, emoji, price, qty, notes, ...(bag ? { bag: true } : {}) })), total: sum, pay: how, received, change: r2(received - sum), status: 'PAID', dirty: 1 };
@@ -427,11 +440,33 @@ async function checkout(o) {
     <div class="row2"><button class="btn big" data-v="r">🧾 打印收据</button><button class="btn go big" data-v="">完成</button></div>`);
   if (v === 'r') await tryPrint(receiptDoc(tx), '收据');
 }
+const billOf = o => canon(o.lines.filter(l => l.qty).map(l => [l.lid, l.qty, l.price]));
+/** 记账前先跟 Google Sheet 确认这张单还没被别的设备结账。没有网络就照常收钱，之后再同步 */
+async function claimBill(o, seen) {
+  const k = 'order:' + o.key, same = () => S.orders[o.key] === o && billOf(o) === seen;
+  let ok = same();
+  if (ok && S.cfg.url && !ui.oldGs) {
+    let done; const wait = dlg('<div style="text-align:center"><div style="font-size:48px">⏳</div><h2>正在记账…</h2></div>', (d, close) => { done = close; d.addEventListener('cancel', e => e.preventDefault()); });
+    for (let i = 0; syncing && i < 160; i++) await new Promise(r => setTimeout(r, 50));
+    ok = same();
+    if (ok && !syncing) {
+      syncing = true;
+      try { const r = await api('sync', { since: S.sync.ver, changes: [{ k, base: S.sync.base[k]?.ver || 0, v: null }] }, S.cfg, 12000); if (!r.acks[k]) ok = false; else S.sync.base[k] = { ver: r.acks[k], s: null }; if (!ok) { applySync(r, {}); save(); } }
+      catch (e) { if (/未知操作/.test(e.message)) ui.oldGs = true; }
+      syncing = false;
+    }
+    done(null); await wait;
+  }
+  if (ok) return true;
+  const left = S.orders[o.key]; render();
+  await ask(left ? '这张单刚刚有变动' : '这张单已经处理过了', left ? `别的设备改了 ${esc(o.label)} 的单，现在是 <b>${money(total(left))}</b>。还没有记账，请再按一次「结账」核对金额。` : `${esc(o.label)} 已经在别的设备结账或取消，所以这次没有重复记账。请到「结单」核对。`, [['', '知道了', 'go']]);
+  return false;
+}
 function prune() { const old = Date.now() - 45 * 864e5; S.tx = S.tx.filter(t => t.dirty || t.at > old); }
 
 /* ================= Google Sheet 同步 ================= */
-async function api(action, body, cfg = S.cfg) {
-  const c = new AbortController(), t = setTimeout(() => c.abort(), 40000);
+async function api(action, body, cfg = S.cfg, ms = 40000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
   let j;
   try {
     const r = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ action, password: cfg.pw, ...body }), signal: c.signal }); // 纯文字 POST，避免 CORS 预检
@@ -441,10 +476,11 @@ async function api(action, body, cfg = S.cfg) {
   if (!j.ok) throw new Error(j.error); return j.data;
 }
 const waiting = () => S.tx.filter(t => t.dirty).length + S.menuOps.length;
-let syncing = false;
+let syncing = false, again = false;
 async function sync(pull) {
-  if (!S.cfg.url || syncing) return; syncing = true; ui.sync = '…'; renderNav();
+  if (!S.cfg.url) return; if (syncing) { again = again || pull || 1; return; } syncing = true; again = false; if (waiting()) { ui.sync = '…'; renderNav(); }
   try {
+    await syncDocs();
     let t;
     while ((t = S.tx.find(t => t.dirty))) { const rev = t.dirty, { dirty, ...tx } = t; await api('saveTx', { tx }); if (t.dirty === rev) delete t.dirty; save(); }
     while (S.menuOps.length) {
@@ -452,16 +488,128 @@ async function sync(pull) {
       if (op.del) await api('deleteItem', { id: op.id }); else if (m) await api('saveItems', { items: [m] });
       S.menuOps = S.menuOps.filter(x => x !== op); save();
     }
-    if (pull) { const m = await api('getMenu'); if (!S.menuOps.length && m.length && JSON.stringify(m) !== JSON.stringify(S.menu)) { S.menu = m; save(); if (!drag && !document.activeElement?.closest('main input')) render(); } }
+    if (pull) { const m = await api('getMenu'); if (!S.menuOps.length && m.length && JSON.stringify(m) !== JSON.stringify(S.menu)) { S.menu = m; save(); ui.stale = true; } }
     ui.syncErr = ''; await findSheet();
   } catch (e) { ui.syncErr = e.message; }
-  syncing = false; ui.sync = ''; renderNav();
+  syncing = false; ui.sync = ''; if (ui.stale) softRender(); else renderNav();
   if (ui.view === 'set') { const s = $('#syncst'); if (s) s.innerHTML = syncText(); }
-  if (!ui.syncErr && waiting()) sync();
+  if (!ui.syncErr && (again || waiting())) sync(again === true);
 }
-const syncText = () => !S.cfg.url ? '<span class="mute">还没连接。现在的记录只存在这台设备。</span>' : ui.syncErr ? `<span class="err">⚠️ ${esc(ui.syncErr)}（${waiting()} 笔待上传，会自动重试）</span>` : waiting() ? `⏳ ${waiting()} 笔待上传` : '<span class="ok">✅ 已连接，全部同步</span>';
+/* 有人正在打字、拖桌子或看单据时先不重画 */
+function softRender() {
+  if (drag || document.activeElement?.closest('main input, main select') || $('main details[open]')) return renderNav();
+  ui.stale = false; render();
+}
+
+/* ================= 多设备：每张单、座位、店铺资料各自同步，两边都改过就合并 ================= */
+const canon = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+function hash(s) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return s.length + ':' + (a >>> 0).toString(36) + (b >>> 0).toString(36); }
+const big = k => k === 'qr' || k.startsWith('paid:');          // 这些只记指纹，省空间
+const qrMemo = { v: null, s: '' };
+function sig(k, str) { if (!big(k)) return str; if (k !== 'qr') return hash(str); if (qrMemo.v !== str) { qrMemo.v = str; qrMemo.s = hash(str); } return qrMemo.s; }
+const live = o => o && (o.lines.length || (o.type === 'take' && (o.name || o.phone)));
+function docOf(k) {
+  if (k.startsWith('order:')) { const o = S.orders[k.slice(6)]; return live(o) ? canon(o) : null; }
+  if (k.startsWith('paid:')) { const t = S.tx.find(t => t.id === k.slice(5)); if (!t) return null; const { dirty, ...x } = t; return canon(x); }
+  if (k === 'tables') return canon(S.tables);
+  if (k === 'shop') { const { shop, cur, cutoff, floor = 1 } = S.cfg; return canon({ shop, cur, cutoff, floor }); }
+  return canon(S.cfg.qr);
+}
+function docChanges() {
+  const B = S.sync.base, today = dayOf(Date.now()), out = [];
+  const keys = new Set(['tables', 'shop', ...(S.cfg.qr || B.qr ? ['qr'] : []), ...Object.keys(S.orders).map(k => 'order:' + k), ...S.tx.filter(t => t.day === today).map(t => 'paid:' + t.id)]);
+  for (const k of Object.keys(B)) { if (k.startsWith('order:')) { if (B[k].s === null && !k.startsWith('order:t')) delete B[k]; else keys.add(k); } else if (!keys.has(k)) delete B[k]; }
+  for (const k of keys) { const v = docOf(k), b = B[k]; if (v === null ? b && b.s !== null : !b || b.s !== sig(k, v)) out.push({ k, base: b?.ver || 0, v }); }
+  return out;
+}
+async function syncDocs() {
+  if (ui.oldGs) return;
+  for (let i = 0; i < 5; i++) {
+    const first = !S.sync.joined, ch = first ? [] : docChanges();
+    let r; try { r = await api('sync', { since: S.sync.ver, changes: ch }); } catch (e) { if (/未知操作/.test(e.message)) { ui.oldGs = true; return; } throw e; }
+    if (r.reset) { S.sync = { ver: 0, base: {}, joined: true }; continue; } // 同步页被删了：用各设备手上的资料重建
+    if (first) {
+      const mine = Object.values(S.orders).filter(o => o.lines.length);
+      if (mine.length && r.items.some(x => x.v)) {
+        const v = await ask('这台设备有还没结账的单', `有 ${mine.length} 张：${esc(mine.map(o => o.label).join('、'))}。要放进大家共用的座位图吗？如果是从备份带过来的旧单，请选「不要」。`, [['drop', '不要，用共用的'], ['keep', '放进去', 'go']]);
+        if (v !== 'keep') { S.orders = {}; if (ui.view === 'order') ui.view = 'floor'; }
+      }
+      S.sync.joined = true;
+    }
+    applySync(r, Object.fromEntries(ch.map(c => [c.k, c.v]))); save();
+    if (!first && !r.again?.length) return;
+  }
+}
+function applySync(r, sent) {
+  const B = S.sync.base, got = new Set(r.items.map(x => x.k));
+  for (const k in r.acks) if (k in sent) B[k] = { ver: r.acks[k], s: sent[k] === null ? null : sig(k, sent[k]) };
+  if (r.full) for (const k of Object.keys(B)) if (k.startsWith('order:') && B[k].s !== null && !got.has(k) && !r.acks[k]) r.items.push({ k, ver: 0, v: null });
+  for (const { k, ver, v } of r.items) { if (applyDoc(k, v, B[k])) ui.stale = true; B[k] = { ver, s: v === null ? null : sig(k, v) }; }
+  S.sync.ver = r.ver;
+}
+/** 换掉内容但保留同一个对象，正在操作的画面才不会失效 */
+function setObj(o, src) { for (const k of Object.keys(o)) if (!(k in src)) delete o[k]; return Object.assign(o, src); }
+function applyDoc(k, v, b) {
+  const mine = docOf(k); if (mine === v) return false;
+  const R = v === null ? null : JSON.parse(v), clean = b && (mine === null ? b.s === null : b.s === sig(k, mine));
+  if (k.startsWith('order:')) {
+    const id = k.slice(6), o = S.orders[id], m = clean || mine === null && !b ? R : mergeOrder(b?.s ? JSON.parse(b.s) : null, mine && JSON.parse(mine), R);
+    if (!m) { if (!o) return false; delete S.orders[id]; if (ui.view === 'order' && ui.key === id) { ui.key = null; ui.view = o.type === 'take' ? 'take' : 'floor'; toast(o.label + ' 已在别的设备结账或取消'); } return true; }
+    if (!o) S.orders[id] = m; else { const old = o.lines; m.lines = m.lines.map(l => { const x = old.find(y => y.lid === l.lid); return x ? setObj(x, l) : l; }); setObj(o, m); }
+  } else if (k.startsWith('paid:')) {
+    if (!R) return false; const t = S.tx.find(t => t.id === R.id), rm = ui.remote?.tx.find(x => x.id === R.id);
+    if (rm) rm.status = R.status === 'VOID' ? 'VOID' : rm.status;
+    if (!t) S.tx.push(R); else { const st = t.status === 'VOID' || R.status === 'VOID' ? 'VOID' : 'PAID', done = clean ? R.done : t.done; Object.assign(t, R, { status: st }); if (done === undefined) delete t.done; else t.done = done; }
+  } else if (k === 'tables') { if (!R) return false; S.tables = clean || !b ? keepRefs(R) : keepRefs(mergeTables(JSON.parse(b.s), JSON.parse(mine), R)); }
+  else if (k === 'shop') { if (!R || (b && !clean)) return false; Object.assign(S.cfg, R); }
+  else if (k === 'qr') { if ((b && !clean) || (!b && !R)) return false; S.cfg.qr = R || ''; }
+  return true;
+}
+const keepRefs = list => list.map(t => { const x = S.tables.find(y => y.id === t.id); return x ? setObj(x, t) : t; });
+function mergeTables(b, l, r) {
+  const by = (a, id) => a.find(t => t.id === id), ne = (x, y) => canon(x) !== canon(y), out = [];
+  for (const t of r) { const L = by(l, t.id), B = by(b, t.id); if (!L && B) { if (ne(t, B)) out.push(t); } else out.push(L && B && ne(L, B) ? L : t); }
+  for (const t of l) if (!by(r, t.id) && (!by(b, t.id) || S.orders[t.id]?.lines.length)) out.push(t);
+  return out;
+}
+/** 三方合并：b 上次同步时，l 这台，r 别的设备。份数按各自的增减相加，所以两个人同时加菜都会保留 */
+function mergeOrder(b, l, r) {
+  const at = (o, id) => o?.lines.find(x => x.lid === id), ids = [...new Set([...(r?.lines || []), ...(l?.lines || [])].map(x => x.lid))], lines = [];
+  for (const id of ids) {
+    const B = at(b, id), L = at(l, id), R = at(r, id);
+    if (!B) { lines.push(L && R ? { ...R, qty: Math.max(L.qty, R.qty), sent: Math.max(L.sent, R.sent) } : L || R); continue; }
+    const qty = Math.max(0, (L?.qty || 0) + (R?.qty || 0) - B.qty), ls = L?.sent || 0, rs = R?.sent || 0;
+    const sent = !L || !R ? Math.max(0, ls + rs - B.sent) : ls === B.sent ? rs : rs === B.sent ? ls : Math.max(ls, rs);
+    if (!qty && (!sent || !L || !R)) continue;
+    const x = { ...(R || L), qty, sent };
+    if (L) for (const f of ['notes', 'bag', 'sentBag']) if (canon(L[f] ?? null) !== canon(B[f] ?? null)) x[f] = L[f];
+    lines.push(x);
+  }
+  if (!lines.length && !(l && r)) return null;
+  return JSON.parse(JSON.stringify({ ...(r || l), lines }));
+}
+let pushT; function schedulePush() { if (!S.cfg.url || ui.oldGs || !S.sync.joined || pushT) return; pushT = setTimeout(() => { pushT = 0; if (docChanges().length) sync(); }, 500); }
+
+const syncText = () => !S.cfg.url ? '<span class="mute">还没连接。现在的记录只存在这台设备。</span>' : ui.syncErr ? `<span class="err">⚠️ ${esc(ui.syncErr)}（${waiting()} 笔待上传，会自动重试）</span>` : waiting() ? `⏳ ${waiting()} 笔待上传` : '<span class="ok">✅ 已连接，全部同步</span>' + (ui.oldGs ? '<br><span class="err">⚠️ 多设备同步还没开启：请把 Apps Script 换成新的 Code.gs，再部署「新版本」</span>' : '');
 function menuOp(id, del) { if (!S.cfg.url) return; S.menuOps = S.menuOps.filter((x, i) => x.id !== id || (syncing && i === 0)); S.menuOps.push({ id, del, k: uid('') }); }
+/* 连接链接：把 Sheet 网址和密码放在 # 后面，这部分不会送到网站服务器 */
+const joinLink = () => location.href.split('#')[0] + '#join=' + btoa(unescape(encodeURIComponent(JSON.stringify([S.cfg.url, S.cfg.pw])))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function readJoin(s) { try { const m = s.match(/#join=([\w-]+)/); if (!m) return null; const a = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))))); return typeof a[0] === 'string' && typeof a[1] === 'string' ? a : null; } catch (e) { return null; } }
+async function joinFromUrl() {
+  const a = readJoin(location.hash); if (!location.hash.startsWith('#join=')) return; history.replaceState(null, '', location.pathname + location.search);
+  if (!a) return toast('这个连接链接不完整，请重新复制', true);
+  if (a[0] === S.cfg.url && a[1] === S.cfg.pw) return toast('这台设备已经连接了');
+  if (await ask('连接到这间餐厅的 POS？', '只有链接是你自己或店里的人发的，才按连接。', [['', '取消'], ['y', '连接', 'go']]) !== 'y') return;
+  ACT.nav('set'); $('#url').value = a[0]; $('#pw').value = a[1]; once(connect);
+}
+async function shareJoin() {
+  const u = joinLink();
+  await dlg(`<h2>📲 连接另一台设备</h2><p style="margin-bottom:12px">把这个链接发给自己或员工，用那台设备打开，再按「连接」就好。座位、菜单、二维码都会自动出现。</p><label class="f">连接链接<input id="jl" readonly value="${esc(u)}"></label><p class="err sm" style="margin:10px 0 16px">⚠️ 链接里有你的密码，不要发到公开的地方。</p><div class="row2"><button class="btn" data-v="">关闭</button><button class="btn go" id="cp">复制链接</button></div>`, d => {
+    $('#cp', d).onclick = async () => { const i = $('#jl', d); try { await navigator.clipboard.writeText(u); } catch (e) { i.select(); document.execCommand('copy'); } toast('链接已复制'); };
+  });
+}
 async function connect() {
+  const j = readJoin($('#url').value); if (j) { $('#url').value = j[0]; $('#pw').value = j[1]; }
   const cfg = { url: $('#url').value.trim(), pw: $('#pw').value.trim() }, st = $('#syncst');
   if (!/^https?:\/\/.+/.test(cfg.url)) return toast('请贴上 Apps Script 的网页应用网址（/exec 结尾）', true);
   st.textContent = '⏳ 正在连接…';
@@ -470,14 +618,16 @@ async function connect() {
   if (fresh && S.tx.length) {
     const v = await ask('这台设备已有交易记录', `要把 ${S.tx.length} 笔记录上传到 Google Sheet 吗？如果只是试用的，可以删掉。`, [['', '先不连接'], ['del', '删掉', 'bad'], ['up', '上传', 'go']]);
     if (!v) { st.innerHTML = syncText(); return; }
-    if (v === 'del') { S.tx = []; S.seq.n = 0; } else S.tx.forEach(t => t.dirty = 1);
+    if (v === 'del') { S.tx = []; S.orders = {}; S.seq.n = S.seq.t = 0; } else S.tx.forEach(t => t.dirty = 1);
   }
   try {
     if (remote.length) S.menu = remote; else if (S.menu.length) await api('saveItems', { items: S.menu }, cfg);
   } catch (e) { st.innerHTML = `<span class="err">⚠️ ${esc(e.message)}</span>`; return; }
-  if (fresh) { S.cfg.sheet = ''; ui.noSheet = false; } Object.assign(S.cfg, cfg); S.menuOps = []; save(); toast('Google Sheet 已连接'); await sync(); render();
+  if (fresh) { S.cfg.sheet = ''; ui.noSheet = false; S.sync = { ver: 0, base: {} }; } ui.oldGs = false; Object.assign(S.cfg, cfg); S.menuOps = []; save(); toast('Google Sheet 已连接'); await sync(); render();
 }
 setInterval(() => { if (document.visibilityState === 'visible') sync(true); }, 60000);
+setInterval(() => { if (document.visibilityState === 'visible') { if (ui.stale) softRender(); if (!syncing) sync(); } }, 8000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(true); });
 addEventListener('online', () => sync(true));
 
 /* ================= 打印：把中文和泰文画成图片再送出，不靠打印机字库 ================= */
@@ -583,7 +733,7 @@ async function openSheet() {
 }
 function renderNav() {
   const on = ui.view === 'order' ? (cur()?.type === 'take' ? 'take' : 'floor') : ui.view;
-  const n = { floor: Object.values(S.orders).filter(o => o.type === 'dine' && o.lines.length).length, take: Object.values(S.orders).filter(o => o.type === 'take').length };
+  const n = { floor: Object.values(S.orders).filter(o => o.type === 'dine' && o.lines.length).length, take: Object.values(S.orders).filter(o => o.type === 'take').length + paidTake().filter(t => !t.done).length };
   $('nav').innerHTML = NAV.map(([v, e, t]) => `<button data-act="nav" data-id="${v}" class="${on === v ? 'on' : ''}" ${on === v ? 'aria-current="page"' : ''}><b>${e}</b>${t}${n[v] ? `<span class="dot">${n[v]}</span>` : ''}</button>`).join('') +
     (S.cfg.url && isSheet(S.cfg.sheet) ? `<a class="gs" href="${esc(S.cfg.sheet)}" target="_blank" rel="noopener"><b>📗</b>打开表格</a>` : '<button class="gs" data-act="openSheet"><b>📗</b>打开表格</button>') +
     `<button class="sync" data-act="syncnow" aria-label="同步状态"><b>${!S.cfg.url ? '📴' : ui.syncErr ? '⚠️' : ui.sync || waiting() ? '⏳' : '☁️'}</b>${!S.cfg.url ? '未连接' : waiting() ? waiting() + ' 笔待传' : ui.syncErr ? '出错' : '已同步'}</button>`;
@@ -622,10 +772,19 @@ function vFloor() {
       : `<span class="legend"><span><i style="background:#fff;border-color:var(--jade)"></i>空桌</span><span><i style="background:var(--mango);border-color:#D99400"></i>用餐中</span></span><button class="btn" data-act="edit">✏️ 编辑布局</button>`}</div>
     <div class="floorwrap" data-keep="floor"><div class="floor ${ui.edit ? 'edit' : ''}" style="width:${(S.cfg.floor || 1) * 100}%;height:${(S.cfg.floor || 1) * 100}%;min-width:${980 * (S.cfg.floor || 1)}px;min-height:${580 * (S.cfg.floor || 1)}px">${S.tables.map(tableHTML).join('')}</div></div>`;
 }
+/* 今天已付款的打包单：直接看交易记录，新的一天自动清空；作废的不显示 */
+function paidTake() { const d = dayOf(Date.now()); return S.tx.filter(t => t.type === 'take' && t.day === d && t.status === 'PAID').sort((a, b) => a.at - b.at); }
 function vTake() {
-  const a = Object.values(S.orders).filter(o => o.type === 'take').sort((x, y) => x.at - y.at);
-  return `<div class="bar"><h1>打包订单</h1><span class="sp"></span><button class="btn go" data-act="newTake">＋ 新的打包单</button></div><div class="scroll" data-keep="take">${a.length ? `<div class="bags">${a.map(o => `<button class="bag" data-act="openO" data-id="${o.key}">${pending(o).length ? '<span class="tag">未发厨房</span>' : ''}
-    <span class="nm">${esc(o.label)}</span><div>${esc(o.name || '没有留名')} ${esc(o.phone)}</div><div class="em">${esc(emojis(o, 5))}</div><div class="kv" style="padding:0"><span class="mute">${count(o)} 份，${hhmm(o.at)}</span><b class="num">${money(total(o))}</b></div></button>`).join('')}</div>` : `<div class="empty"><b>🥡</b>现在没有打包单<br>点「新的打包单」开始</div>`}</div>`;
+  const a = Object.values(S.orders).filter(o => o.type === 'take').sort((x, y) => x.at - y.at), paid = paidTake(), todo = paid.filter(t => !t.done), done = paid.filter(t => t.done).reverse();
+  const who = o => `<div>${esc(o.name || '没有留名')} ${esc(o.phone)}</div>`;
+  const open = o => `<button class="bag" data-act="openO" data-id="${o.key}">${pending(o).length ? '<span class="tag">未发厨房</span>' : ''}
+    <span class="nm">${esc(o.label)}</span>${who(o)}<div class="em">${esc(emojis(o, 5))}</div><div class="kv" style="padding:0"><span class="mute">${count(o)} 份，${hhmm(o.at)}</span><b class="num">${money(total(o))}</b></div></button>`;
+  const card = t => `<article class="bag paid ${t.done ? 'done' : ''}"><span class="tag">${t.done ? '✅ 已完成' : '已付款'}</span><span class="nm">${esc(t.label)}</span>${who(t)}
+    <ul>${t.lines.map(l => `<li>${esc(l.emoji)} ${esc(l.zh || l.th)} <b>x${l.qty}</b>${l.notes?.length ? `<small>${esc(l.notes.map(n => n.zh).join('，'))}</small>` : ''}</li>`).join('')}</ul>
+    <div class="kv" style="padding:0"><span class="mute">${t.pay === 'cash' ? '💵' : '📱'} ${t.time} 付款</span><b class="num">${money(t.total)}</b></div>
+    <div class="bagbtn"><button class="btn ${t.done ? '' : 'go'}" data-act="doneT" data-id="${esc(t.id)}">${t.done ? '↩️ 改回未完成' : '已完成'}</button><button class="btn" data-act="rcpt" data-id="${esc(t.id)}" aria-label="打印 ${esc(t.label)} 的收据">🧾</button></div></article>`;
+  const sec = (name, list, f) => list.length ? `<h2 class="bagh">${name} <span class="mute">${list.length}</span></h2><div class="bags">${list.map(f).join('')}</div>` : '';
+  return `<div class="bar"><h1>打包订单</h1><span class="sp"></span><button class="btn go" data-act="newTake">＋ 新的打包单</button></div><div class="scroll" data-keep="take">${a.length + paid.length ? sec('还没付款', a, open) + sec('已付款，准备中', todo, card) + sec('已完成', done, card) : `<div class="empty"><b>🥡</b>现在没有打包单<br>点「新的打包单」开始</div>`}</div>`;
 }
 function vOrder() {
   const o = cur(), list = S.menu.filter(m => ui.cat === '全部' || m.cat === ui.cat), p = pending(o).length, n = count(o);
@@ -723,24 +882,25 @@ const opt = (v, a) => a.map(([k, t]) => `<option value="${k}" ${String(v) === St
 function vSet() {
   const c = S.cfg, con = bt.ch && bt.dev?.gatt.connected;
   return `<div class="bar"><h1>设置</h1></div><div class="scroll" data-keep="set"><div class="sets">
-  <div class="card"><h2>📗 Google Sheet</h2><p id="syncst" style="margin:6px 0 12px">${syncText()}</p><div class="grid2"><label class="f full">Apps Script 网页应用网址<input id="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url)}"></label><label class="f">密码（和 Code.gs 里一样）<input id="pw" type="password" autocomplete="off" value="${esc(c.pw)}"></label></div><div class="wrapbtns"><button class="btn go" data-act="connect">连接</button>${c.url ? '<button class="btn" data-act="syncnow">立即同步</button>' : ''}</div></div>
+  <div class="card"><h2>📗 Google Sheet</h2><p id="syncst" style="margin:6px 0 12px">${syncText()}</p><div class="grid2"><label class="f full">Apps Script 网页应用网址<input id="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url)}"></label><label class="f">密码（和 Code.gs 里一样）<input id="pw" type="password" autocomplete="off" value="${esc(c.pw)}"></label></div><div class="wrapbtns"><button class="btn go" data-act="connect">连接</button>${c.url ? '<button class="btn" data-act="syncnow">立即同步</button><button class="btn" data-act="shareJoin">📲 连接另一台设备</button>' : ''}</div></div>
   <div class="card"><h2>🖨️ 打印机</h2><div class="grid2" style="margin-top:10px"><label class="f full">打印方式<select data-cfg="pmode">${opt(c.pmode, [['preview', '只在屏幕预览'], ['ble', '蓝牙直接打印（BLE）'], ['rawbt', 'RawBT App（Android，传统蓝牙）'], ['system', '系统打印（电脑 / AirPrint）']])}</select></label><label class="f">纸宽<select data-cfg="width">${opt(c.width, [[384, '58 mm'], [576, '80 mm']])}</select></label><label class="f">打印速度<select data-cfg="speed">${opt(c.speed, [['slow', '慢（乱码时用）'], ['mid', '标准'], ['fast', '快']])}</select></label><label class="full" style="display:flex;gap:9px;align-items:center"><input type="checkbox" data-cfg="cut" ${c.cut ? 'checked' : ''}>打印后自动切纸（要有切刀的机型）</label></div>
     <div class="wrapbtns">${c.pmode === 'ble' ? `<button class="btn ${con ? '' : 'go'}" data-act="bt">${con ? '换一台打印机' : '🔵 连接打印机'}</button>` : ''}<button class="btn" data-act="testP">打印测试单</button>${c.pmode === 'ble' ? `<span class="${con ? 'ok' : 'mute'}">${con ? '✅ 已连接 ' + esc(bt.dev.name || '打印机') : '还没连接'}</span>` : ''}</div></div>
   <div class="card"><h2>📱 收款二维码</h2>${c.qr ? `<img src="${esc(c.qr)}" alt="收款二维码" style="width:180px;display:block;margin:12px 0;border-radius:12px">` : '<p class="mute" style="margin:6px 0 12px">上传后，选 QR 付款时会显示给客人。</p>'}<input type="file" accept="image/*" id="qrf" aria-label="上传二维码"></div>
   <div class="card"><h2>🏠 店铺</h2><div class="grid2" style="margin-top:10px"><label class="f">店名<input data-cfg="shop" maxlength="40" value="${esc(c.shop)}"></label><label class="f">货币<input data-cfg="cur" maxlength="5" value="${esc(c.cur)}"></label><label class="f full">几点算新的一天（开到半夜的店可以改）<select data-cfg="cutoff">${opt(c.cutoff, [0, 1, 2, 3, 4, 5, 6].map(h => [h, h ? `凌晨 ${h} 点` : '半夜 12 点']))}</select></label></div></div>
-  <div class="card"><h2>💾 备份</h2><p class="mute" style="margin:6px 0">座位布局、二维码和还没结账的单只存在这台设备。换设备前请先下载备份。备份里有你的 Sheet 密码，请自己保管。</p><div class="wrapbtns"><button class="btn" data-act="export">下载备份</button><label class="btn" style="display:grid;place-items:center;cursor:pointer">恢复备份<input type="file" id="imp" accept=".json,application/json" hidden></label></div></div></div></div>`;
+  <div class="card"><h2>💾 备份</h2><p class="mute" style="margin:6px 0">连接 Google Sheet 后，座位、订单、二维码和菜单都会自动备份在表格里，换设备只要重新连接。打印机设定要每台自己选。想另外存一份，可以下载备份；里面有你的 Sheet 密码，请自己保管。</p><div class="wrapbtns"><button class="btn" data-act="export">下载备份</button><label class="btn" style="display:grid;place-items:center;cursor:pointer">恢复备份<input type="file" id="imp" accept=".json,application/json" hidden></label></div></div></div></div>`;
 }
 
 /* ================= 事件 ================= */
 const ACT = {
+  shareJoin,
   nav(v) { if (ui.view === 'order') leaveOrder(); ui.view = v; ui.edit = false; if (v === 'stat') { ui.day = dayOf(Date.now()); loadDay(); } render(); },
   back: leaveOrder, cat(c) { ui.cat = c; render(); }, mcat(c) { ui.mcat = c; render(); }, add: addDish, inc: id => chg(id, 1), dec: id => chg(id, -1), note: editNote,
-  cart() { ui.cart = !ui.cart; render(); }, newTake, openSheet: () => once(openSheet), openO: goOrder,
+  cart() { ui.cart = !ui.cart; render(); }, newTake, doneT(id) { const t = S.tx.find(x => x.id === id); if (!t) return; t.done = !t.done; save(); render(); toast(t.label + (t.done ? ' 已完成 ✅' : ' 改回准备中')); }, rcpt: id => once(() => tryPrint(receiptDoc(S.tx.find(t => t.id === id)), '收据')), openSheet: () => once(openSheet), openO: goOrder,
   kitchen: () => once(async () => { const o = cur(); if (await sendKitchen(o) && ui.key === o.key) leaveOrder(); }), bag: id => once(() => toggleBag(id)), mode(v) { ui.bag = v === '1'; render(); }, pay: () => once(() => checkout(cur())), cancelO: () => once(() => cancelOrder(cur())),
   edit() { ui.edit = !ui.edit; save(); render(); },
   addT: () => tableForm(null, false), addD: () => tableForm(null, true),
   newM: () => editMenu(), editM: editMenu, reDay: loadDay, printDay: () => once(() => tryPrint(dayDoc(), '结单')), reprint: id => once(() => tryPrint(receiptDoc(dayTx(ui.day).find(t => t.id === id)), '收据')), void: voidTx,
-  connect: () => once(connect), syncnow() { if (!S.cfg.url) { ACT.nav('set'); toast('先在这里连接 Google Sheet'); } else sync(true).then(() => toast(ui.syncErr || '已同步', !!ui.syncErr)); },
+  connect: () => once(connect), syncnow() { if (!S.cfg.url) { ACT.nav('set'); toast('先在这里连接 Google Sheet'); } else (ui.oldGs = false, sync(true)).then(() => toast(ui.syncErr || '已同步', !!ui.syncErr)); },
   bt: () => once(async () => { try { await btConnect(true); toast('打印机已连接'); } catch (e) { toast(e.message, true); } render(); }),
   testP: () => once(() => tryPrint(kitchenDoc({ type: 'dine', label: 'A1', name: '' }, S.menu.slice(0, 2).map((m, i) => ({ ...m, d: i + 1, notes: i ? [] : [NOTES[1], NOTES[3]] }))), '测试单')),
   export() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = `pos-backup-${dayOf(Date.now())}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
@@ -754,7 +914,7 @@ document.addEventListener('change', async e => {
   else if (t.id === 'day' && t.value) { ui.day = t.value; render(); loadDay(); }
   else if (t.id === 'qrf' && t.files[0]) { try { S.cfg.qr = await shrink(t.files[0], 900, 600000, 'image/png'); save(); render(); toast('二维码已保存'); } catch (x) { toast(x.message, true); } }
   else if (t.id === 'imp' && t.files[0]) {
-    try { const j = JSON.parse(await t.files[0].text()); if (!j.cfg || !Array.isArray(j.menu) || !Array.isArray(j.tables)) throw 0; if (await ask('恢复这个备份？', '这台设备现在的资料会被替换。', [['', '取消'], ['y', '恢复', 'go']]) === 'y') { for (const k of Object.keys(S)) if (k in j) S[k] = j[k]; save(); render(); toast('备份已恢复'); } } catch (x) { toast('这不是 POS 的备份文件', true); }
+    try { const j = JSON.parse(await t.files[0].text()); if (!j.cfg || !Array.isArray(j.menu) || !Array.isArray(j.tables)) throw 0; if (await ask('恢复这个备份？', '这台设备现在的资料会被替换。', [['', '取消'], ['y', '恢复', 'go']]) === 'y') { for (const k of Object.keys(S)) if (k in j) S[k] = j[k]; if (!j.sync) S.sync = { ver: 0, base: {} }; save(); sync(true); render(); toast('备份已恢复'); } } catch (x) { toast('这不是 POS 的备份文件', true); }
     t.value = '';
   }
 });
@@ -798,10 +958,10 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-t]'); if (!el) return; const t = S.tables.find(x => x.id === el.dataset.t); if (!t) return;
   if (ui.edit) { if (!dragged) tableForm(t); dragged = false; } else if (!t.decor) openTable(t);
 });
-setInterval(() => { if (ui.view === 'floor' && !ui.edit) render(); }, 30000);
+setInterval(() => { if ((ui.view === 'floor' && !ui.edit) || ui.view === 'take') render(); }, 30000);
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-render(); sync(true);
+render(); sync(true); joinFromUrl();
 </script>
 </body>
 </html>
