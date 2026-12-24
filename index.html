@@ -78,6 +78,11 @@ main{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden
 .bag .nm{font-size:26px;font-weight:600;line-height:1.2}
 .bag .em{font-size:24px;min-height:36px}
 .bag .tag{left:auto;right:12px;top:10px;transform:none}
+.bagh{margin:18px 0 0}.bagh:first-child{margin-top:0}
+.bag.paid{display:flex;flex-direction:column;border-top-color:var(--jade)}.bag.paid .tag{background:var(--jade)}
+.bag ul{list-style:none;padding:8px 0;margin:0;flex:1}.bag li small{display:block;color:var(--pink);font-size:13px;font-weight:600;padding-left:26px}
+.bagbtn{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:12px}
+.bag.done{background:#F4F8F6;border-top-color:var(--line)}.bag.done .nm,.bag.done ul{color:var(--mute)}.bag.done .tag{background:#fff;color:var(--jade);border:1.5px solid var(--line)}
 .empty{text-align:center;padding:56px 20px;color:var(--mute)}
 .empty b{display:block;font-size:64px;line-height:1.3;font-weight:400}
 
@@ -583,7 +588,7 @@ async function openSheet() {
 }
 function renderNav() {
   const on = ui.view === 'order' ? (cur()?.type === 'take' ? 'take' : 'floor') : ui.view;
-  const n = { floor: Object.values(S.orders).filter(o => o.type === 'dine' && o.lines.length).length, take: Object.values(S.orders).filter(o => o.type === 'take').length };
+  const n = { floor: Object.values(S.orders).filter(o => o.type === 'dine' && o.lines.length).length, take: Object.values(S.orders).filter(o => o.type === 'take').length + paidTake().filter(t => !t.done).length };
   $('nav').innerHTML = NAV.map(([v, e, t]) => `<button data-act="nav" data-id="${v}" class="${on === v ? 'on' : ''}" ${on === v ? 'aria-current="page"' : ''}><b>${e}</b>${t}${n[v] ? `<span class="dot">${n[v]}</span>` : ''}</button>`).join('') +
     (S.cfg.url && isSheet(S.cfg.sheet) ? `<a class="gs" href="${esc(S.cfg.sheet)}" target="_blank" rel="noopener"><b>📗</b>打开表格</a>` : '<button class="gs" data-act="openSheet"><b>📗</b>打开表格</button>') +
     `<button class="sync" data-act="syncnow" aria-label="同步状态"><b>${!S.cfg.url ? '📴' : ui.syncErr ? '⚠️' : ui.sync || waiting() ? '⏳' : '☁️'}</b>${!S.cfg.url ? '未连接' : waiting() ? waiting() + ' 笔待传' : ui.syncErr ? '出错' : '已同步'}</button>`;
@@ -622,10 +627,19 @@ function vFloor() {
       : `<span class="legend"><span><i style="background:#fff;border-color:var(--jade)"></i>空桌</span><span><i style="background:var(--mango);border-color:#D99400"></i>用餐中</span></span><button class="btn" data-act="edit">✏️ 编辑布局</button>`}</div>
     <div class="floorwrap" data-keep="floor"><div class="floor ${ui.edit ? 'edit' : ''}" style="width:${(S.cfg.floor || 1) * 100}%;height:${(S.cfg.floor || 1) * 100}%;min-width:${980 * (S.cfg.floor || 1)}px;min-height:${580 * (S.cfg.floor || 1)}px">${S.tables.map(tableHTML).join('')}</div></div>`;
 }
+/* 今天已付款的打包单：直接看交易记录，新的一天自动清空；作废的不显示 */
+function paidTake() { const d = dayOf(Date.now()); return S.tx.filter(t => t.type === 'take' && t.day === d && t.status === 'PAID').sort((a, b) => a.at - b.at); }
 function vTake() {
-  const a = Object.values(S.orders).filter(o => o.type === 'take').sort((x, y) => x.at - y.at);
-  return `<div class="bar"><h1>打包订单</h1><span class="sp"></span><button class="btn go" data-act="newTake">＋ 新的打包单</button></div><div class="scroll" data-keep="take">${a.length ? `<div class="bags">${a.map(o => `<button class="bag" data-act="openO" data-id="${o.key}">${pending(o).length ? '<span class="tag">未发厨房</span>' : ''}
-    <span class="nm">${esc(o.label)}</span><div>${esc(o.name || '没有留名')} ${esc(o.phone)}</div><div class="em">${esc(emojis(o, 5))}</div><div class="kv" style="padding:0"><span class="mute">${count(o)} 份，${hhmm(o.at)}</span><b class="num">${money(total(o))}</b></div></button>`).join('')}</div>` : `<div class="empty"><b>🥡</b>现在没有打包单<br>点「新的打包单」开始</div>`}</div>`;
+  const a = Object.values(S.orders).filter(o => o.type === 'take').sort((x, y) => x.at - y.at), paid = paidTake(), todo = paid.filter(t => !t.done), done = paid.filter(t => t.done).reverse();
+  const who = o => `<div>${esc(o.name || '没有留名')} ${esc(o.phone)}</div>`;
+  const open = o => `<button class="bag" data-act="openO" data-id="${o.key}">${pending(o).length ? '<span class="tag">未发厨房</span>' : ''}
+    <span class="nm">${esc(o.label)}</span>${who(o)}<div class="em">${esc(emojis(o, 5))}</div><div class="kv" style="padding:0"><span class="mute">${count(o)} 份，${hhmm(o.at)}</span><b class="num">${money(total(o))}</b></div></button>`;
+  const card = t => `<article class="bag paid ${t.done ? 'done' : ''}"><span class="tag">${t.done ? '✅ 已完成' : '已付款'}</span><span class="nm">${esc(t.label)}</span>${who(t)}
+    <ul>${t.lines.map(l => `<li>${esc(l.emoji)} ${esc(l.zh || l.th)} <b>x${l.qty}</b>${l.notes?.length ? `<small>${esc(l.notes.map(n => n.zh).join('，'))}</small>` : ''}</li>`).join('')}</ul>
+    <div class="kv" style="padding:0"><span class="mute">${t.pay === 'cash' ? '💵' : '📱'} ${t.time} 付款</span><b class="num">${money(t.total)}</b></div>
+    <div class="bagbtn"><button class="btn ${t.done ? '' : 'go'}" data-act="doneT" data-id="${esc(t.id)}">${t.done ? '↩️ 改回未完成' : '已完成'}</button><button class="btn" data-act="rcpt" data-id="${esc(t.id)}" aria-label="打印 ${esc(t.label)} 的收据">🧾</button></div></article>`;
+  const sec = (name, list, f) => list.length ? `<h2 class="bagh">${name} <span class="mute">${list.length}</span></h2><div class="bags">${list.map(f).join('')}</div>` : '';
+  return `<div class="bar"><h1>打包订单</h1><span class="sp"></span><button class="btn go" data-act="newTake">＋ 新的打包单</button></div><div class="scroll" data-keep="take">${a.length + paid.length ? sec('还没付款', a, open) + sec('已付款，准备中', todo, card) + sec('已完成', done, card) : `<div class="empty"><b>🥡</b>现在没有打包单<br>点「新的打包单」开始</div>`}</div>`;
 }
 function vOrder() {
   const o = cur(), list = S.menu.filter(m => ui.cat === '全部' || m.cat === ui.cat), p = pending(o).length, n = count(o);
@@ -735,7 +749,7 @@ function vSet() {
 const ACT = {
   nav(v) { if (ui.view === 'order') leaveOrder(); ui.view = v; ui.edit = false; if (v === 'stat') { ui.day = dayOf(Date.now()); loadDay(); } render(); },
   back: leaveOrder, cat(c) { ui.cat = c; render(); }, mcat(c) { ui.mcat = c; render(); }, add: addDish, inc: id => chg(id, 1), dec: id => chg(id, -1), note: editNote,
-  cart() { ui.cart = !ui.cart; render(); }, newTake, openSheet: () => once(openSheet), openO: goOrder,
+  cart() { ui.cart = !ui.cart; render(); }, newTake, doneT(id) { const t = S.tx.find(x => x.id === id); if (!t) return; t.done = !t.done; save(); render(); toast(t.label + (t.done ? ' 已完成 ✅' : ' 改回准备中')); }, rcpt: id => once(() => tryPrint(receiptDoc(S.tx.find(t => t.id === id)), '收据')), openSheet: () => once(openSheet), openO: goOrder,
   kitchen: () => once(async () => { const o = cur(); if (await sendKitchen(o) && ui.key === o.key) leaveOrder(); }), bag: id => once(() => toggleBag(id)), mode(v) { ui.bag = v === '1'; render(); }, pay: () => once(() => checkout(cur())), cancelO: () => once(() => cancelOrder(cur())),
   edit() { ui.edit = !ui.edit; save(); render(); },
   addT: () => tableForm(null, false), addD: () => tableForm(null, true),
@@ -798,7 +812,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-t]'); if (!el) return; const t = S.tables.find(x => x.id === el.dataset.t); if (!t) return;
   if (ui.edit) { if (!dragged) tableForm(t); dragged = false; } else if (!t.decor) openTable(t);
 });
-setInterval(() => { if (ui.view === 'floor' && !ui.edit) render(); }, 30000);
+setInterval(() => { if ((ui.view === 'floor' && !ui.edit) || ui.view === 'take') render(); }, 30000);
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 render(); sync(true);
